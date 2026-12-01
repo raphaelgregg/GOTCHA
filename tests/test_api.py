@@ -405,3 +405,43 @@ def test_convert_endpoint_keeps_the_identity(client: TestClient) -> None:
         and converted["prompt"] == full["prompt"]
     )
     assert client.post("/api/preview", json=converted).json()["errors"] == []
+
+
+def test_deleting_an_exam_does_not_break_the_history(client: TestClient) -> None:
+    _, exam_id = make_exam(client)
+    sid = start(client, exam_id)
+    client.post(f"/api/sessions/{sid}/finish")
+    assert client.delete(f"/api/exams/{exam_id}").status_code == 200
+    assert client.get("/api/sessions").status_code == 200
+    assert client.get("/api/sessions").json() == []  # prova sem nenhuma questão restante some do histórico
+    assert client.get(f"/api/sessions/{sid}").status_code == 404
+
+
+def test_deleting_one_question_keeps_the_session_and_its_result_readable(client: TestClient) -> None:
+    _, exam_id = make_exam(client)
+    sid = start(client, exam_id)
+    qs = client.get(f"/api/sessions/{sid}").json()["questions"]
+    client.put(f"/api/sessions/{sid}/responses/{qs[0]['id']}", json={"selected": ["A"]})
+    assert client.delete(f"/api/questions/{qs[2]['id']}").status_code == 200
+    state = client.get(f"/api/sessions/{sid}")
+    assert state.status_code == 200 and len(state.json()["questions"]) == 2
+    result = client.post(f"/api/sessions/{sid}/finish")
+    assert result.status_code == 200 and len(result.json()["details"]) == 2
+    assert client.get(f"/api/sessions/{sid}/result").status_code == 200
+
+
+def test_duplicate_topic_and_number_is_a_clear_error_not_a_server_failure(client: TestClient) -> None:
+    _, exam_id = make_exam(client)
+    listed = client.get(f"/api/exams/{exam_id}/questions").json()
+    first, second = listed[0], listed[1]
+    full = client.get(f"/api/questions/{second['id']}").json()
+    full["number"], full["topic"] = first["number"], first["topic"]
+    r = client.put(f"/api/questions/{second['id']}", json=full)
+    assert r.status_code == 400 and "tópico" in r.json()["detail"]
+    template = client.get("/api/templates/hot_area").json()
+    r = client.post(
+        f"/api/exams/{exam_id}/questions",
+        json={**template, "topic": first["topic"], "number": first["number"]},
+    )
+    assert r.status_code == 400 and "tópico" in r.json()["detail"]
+    assert client.get(f"/api/questions/{second['id']}").json()["number"] == second["number"]  # nada mudou

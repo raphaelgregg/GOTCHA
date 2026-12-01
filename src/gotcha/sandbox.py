@@ -24,6 +24,20 @@ class SandboxTimeout(SandboxError):
     pass
 
 
+class SandboxUserError(SandboxError):
+    """Recusa legítima do arquivo (formato inválido, corrompido…): a mensagem é para o usuário."""
+
+
+_USER_ERRORS = {
+    "AssetError",
+    "PackageError",
+    "ValueError",
+    "UnsupportedFormat",
+    "ProtectedFormat",
+    "BundleError",
+}
+
+
 class NetworkBlocked(OSError):
     pass
 
@@ -56,7 +70,7 @@ def _child(conn: Connection, target: str, args: tuple[Any, ...], memory_mb: int,
         _block_network()
         conn.send(("ok", func(*args)))
     except BaseException as exc:
-        conn.send(("err", f"{type(exc).__name__}: {exc}"))
+        conn.send(("err", (type(exc).__name__, str(exc))))
     finally:
         conn.close()
 
@@ -81,22 +95,62 @@ def run_isolated(target: str, *args: Any, timeout: float = 60, memory_mb: int = 
         proc.join(5)
         parent.close()
     if status == "err":
-        raise SandboxError(value)
+        kind, message = value
+        if kind in _USER_ERRORS:
+            raise SandboxUserError(message)
+        raise SandboxError(f"{kind}: {message}")
     return value
+
+
+def _analyze_all(assets: dict[str, bytes]) -> dict[str, Any]:
+    from gotcha.qtypes.assets import AssetError, analyze
+
+    infos: dict[str, Any] = {}
+    for sha, data in assets.items():
+        try:
+            infos[sha] = analyze(data)
+        except AssetError as exc:
+            infos[sha] = str(exc)
+    return infos
 
 
 def _parse(
     filename: str, data: bytes, assets: dict[str, bytes], importer: str
-) -> tuple[str, dict[str, bytes]]:
+) -> tuple[str, dict[str, bytes], dict[str, Any]]:
     batch = get(importer).parse(Source(filename=filename, data=data, assets=assets))
-    return batch.model_dump_json(), batch.assets
+    return batch.model_dump_json(), batch.assets, _analyze_all(batch.assets)
 
 
 def parse_isolated(src: Source, importer: str, timeout: float = 120) -> ParsedBatch:
     sys.modules.setdefault("gotcha.importers", importlib.import_module("gotcha.importers"))
-    payload, assets = run_isolated(
+    payload, assets, infos = run_isolated(
         "gotcha.sandbox:_parse", src.filename, src.data, src.assets, importer, timeout=timeout
     )
     batch = ParsedBatch.model_validate_json(payload)
     batch.assets = assets
+    batch.asset_infos = infos
     return batch
+
+
+def _analyze_one(data: bytes) -> Any:
+    from gotcha.qtypes.assets import analyze
+
+    return analyze(data)
+
+
+def analyze_isolated(data: bytes, timeout: float = 60) -> Any:
+    """Analisa uma imagem enviada pelo usuário (Pillow, PDF) fora do processo principal."""
+    return run_isolated("gotcha.sandbox:_analyze_one", data, timeout=timeout)
+
+
+def _read_package(data: bytes) -> tuple[Any, dict[str, Any]]:
+    from gotcha.qtypes.package import read_package
+
+    content = read_package(data)
+    return content, _analyze_all(content.assets)
+
+
+def read_package_isolated(data: bytes, timeout: float = 120) -> tuple[Any, dict[str, Any]]:
+    """Lê um pacote `.gotcha` (ZIP, JSON e todas as imagens) fora do processo principal."""
+    result: tuple[Any, dict[str, Any]] = run_isolated("gotcha.sandbox:_read_package", data, timeout=timeout)
+    return result

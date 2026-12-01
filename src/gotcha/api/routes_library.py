@@ -83,7 +83,7 @@ def import_files(request: Request, files: list[UploadFile]) -> dict[str, Any]:
             if len(data) > MAX_FILE_BYTES:
                 raise ValueError("Arquivo acima do limite de 100 MB.")
             if looks_like_package(data):
-                view = svc.library.import_package(data, name)
+                view = svc.library.import_package(data, name, prepared=svc.read_package(data))
                 results.append(
                     {
                         "filename": name, "ok": True, "batch_id": view.id, "format": "gotcha",
@@ -173,7 +173,9 @@ def rename_exam(request: Request, exam_id: str, body: RenameBody) -> dict[str, s
 
 @router.delete("/exams/{exam_id}")
 def delete_exam(request: Request, exam_id: str) -> dict[str, str]:
-    services(request).library.delete_exam(exam_id)
+    svc = services(request)
+    svc.library.delete_exam(exam_id)
+    svc.sessions.prune()
     return {"status": "ok"}
 
 
@@ -258,7 +260,9 @@ def convert_question(
 
 @router.delete("/questions/{uid}")
 def remove_question(request: Request, uid: str) -> dict[str, str]:
-    services(request).library.delete_question(uid)
+    svc = services(request)
+    svc.library.delete_question(uid)
+    svc.sessions.prune()
     return {"status": "ok"}
 
 
@@ -280,11 +284,12 @@ def put_case(request: Request, case_id: str, body: Annotated[dict[str, Any], Bod
 @router.post("/assets")
 def upload_asset(request: Request, file: UploadFile) -> dict[str, Any]:
     """Adiciona ou substitui uma imagem no editor. O arquivo original é preservado."""
-    lib = services(request).library
+    svc = services(request)
+    lib = svc.library
     data = file.file.read(26 * 1024 * 1024)
     try:
-        sha = lib.put_asset(data, name=file.filename or "")
-    except AssetError as exc:
+        sha = lib.put_asset(data, name=file.filename or "", info=svc.analyze(data))
+    except (AssetError, SandboxError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return asdict(lib.asset_info(sha))
 

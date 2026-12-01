@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -73,3 +73,5 @@ class ParsedBatch(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     # nome do arquivo de imagem -> bytes (não serializado)
     assets: dict[str, bytes] = Field(default_factory=dict, exclude=True)
+    # sha -> AssetInfo (ou texto de erro) calculado pelo subprocesso; não é serializado
+    asset_infos: dict[str, Any] = Field(default_factory=dict, exclude=True)

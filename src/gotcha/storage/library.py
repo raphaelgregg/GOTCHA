@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -15,7 +16,7 @@ from gotcha.domain.models import CaseStudy, Choice, ParsedBatch, Question
 from gotcha.domain.sanitize import clean_html
 from gotcha.importers.common import infer_kind, validate_answer
 from gotcha.qtypes import parse_question, validate_question
-from gotcha.qtypes.assets import AssetError, analyze
+from gotcha.qtypes.assets import AssetError, AssetInfo, analyze, sha256_hex
 from gotcha.qtypes.base import QuestionBase, new_uid
 from gotcha.qtypes.blocks import HtmlBlock
 from gotcha.qtypes.case import CaseSection, CaseStudyDoc
@@ -84,6 +85,9 @@ class AssetRecord:
     default_alt: str
 
 
+_DUPLICATE_POSITION = "Já existe uma questão com este tópico e número neste exame."
+
+
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
@@ -117,8 +121,17 @@ class Library:
         self.clock = clock
 
     # --- recursos ------------------------------------------------------------------------------
-    def put_asset(self, data: bytes, name: str = "", origin: dict[str, Any] | None = None) -> str:
-        info = analyze(data)
+    def put_asset(
+        self,
+        data: bytes,
+        name: str = "",
+        origin: dict[str, Any] | None = None,
+        info: AssetInfo | None = None,
+    ) -> str:
+        """Guarda um recurso. `info` vem da análise feita no subprocesso; o hash é sempre reconferido."""
+        if info is not None and info.sha != sha256_hex(data):
+            raise AssetError("A análise do recurso não corresponde ao arquivo.")
+        info = info or analyze(data)
         row = self.db.one("SELECT names FROM assets WHERE sha = ?", (info.sha,))
         if row is not None:
             names = json.loads(row["names"] or "[]")
@@ -188,8 +201,11 @@ class Library:
         warnings = list(parsed.warnings)
         refused: set[str] = set()
         for sha, data in parsed.assets.items():
+            known = parsed.asset_infos.get(sha)
             try:
-                self.put_asset(data, name=sha[:8])
+                if isinstance(known, str):
+                    raise AssetError(known)
+                self.put_asset(data, name=sha[:8], info=known)
             except AssetError as exc:
                 refused.add(sha)
                 warnings.append(f"Recurso recusado ({sha[:8]}…): {exc}")
@@ -342,11 +358,14 @@ class Library:
         assert q.exam_id is not None
         if self.db.one("SELECT 1 FROM questions WHERE id = ?", (q.uid,)):
             q = q.model_copy(update={"uid": new_uid()})  # mesmo uid em outro exame: nova identidade
-        self.db.execute(
-            "INSERT INTO questions (id, exam_id, batch_id, topic, number, data, fingerprint)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (q.uid, q.exam_id, q.batch_id, q.topic, q.number, q.model_dump_json(), q.fingerprint()),
-        )
+        try:
+            self.db.execute(
+                "INSERT INTO questions (id, exam_id, batch_id, topic, number, data, fingerprint)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (q.uid, q.exam_id, q.batch_id, q.topic, q.number, q.model_dump_json(), q.fingerprint()),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(_DUPLICATE_POSITION) from exc
         self._set_refs(q.uid, collect_assets(q.model_dump(mode="json")))
         return q.uid
 
@@ -363,10 +382,13 @@ class Library:
         if errors:
             raise ValueError("; ".join(errors))
         q = q.model_copy(update={"uid": uid, "exam_id": old.exam_id, "batch_id": old.batch_id})
-        self.db.execute(
-            "UPDATE questions SET topic = ?, number = ?, data = ?, fingerprint = ? WHERE id = ?",
-            (q.topic, q.number, q.model_dump_json(), q.fingerprint(), uid),
-        )
+        try:
+            self.db.execute(
+                "UPDATE questions SET topic = ?, number = ?, data = ?, fingerprint = ? WHERE id = ?",
+                (q.topic, q.number, q.model_dump_json(), q.fingerprint(), uid),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(_DUPLICATE_POSITION) from exc
         self._set_refs(uid, collect_assets(q.model_dump(mode="json")))
         return q
 
@@ -482,13 +504,21 @@ class Library:
         self.db.execute("DELETE FROM batches WHERE id = ? AND status = 'draft'", (batch_id,))
 
     # --- pacote .gotcha ---------------------------------------------------------------------------------
-    def import_package(self, data: bytes, filename: str = "pacote.gotcha") -> BatchView:
+    def import_package(
+        self,
+        data: bytes,
+        filename: str = "pacote.gotcha",
+        prepared: tuple[Any, dict[str, Any]] | None = None,
+    ) -> BatchView:
         from gotcha.qtypes.package import PackageError, read_package
 
-        content = read_package(data)
+        content, infos = prepared if prepared is not None else (read_package(data), {})
         for sha, blob in content.assets.items():
+            known = infos.get(sha)
             try:
-                self.put_asset(blob, name=content.asset_names.get(sha, ""))
+                if isinstance(known, str):
+                    raise AssetError(known)
+                self.put_asset(blob, name=content.asset_names.get(sha, ""), info=known)
             except AssetError as exc:
                 raise PackageError(f"Recurso {sha[:8]}… inválido: {exc}") from exc
         warnings = [f"Recurso ausente no pacote: {sha[:8]}…" for sha in content.missing_assets]
@@ -539,19 +569,28 @@ class Library:
             return []
         marks = ",".join("?" * len(exam_ids))
         rows = self.db.query(
-            f"SELECT data, exam_id, batch_id FROM questions WHERE exam_id IN ({marks})"
+            f"SELECT id, data, exam_id, batch_id FROM questions WHERE exam_id IN ({marks})"
             " ORDER BY exam_id, topic, number",
             list(exam_ids),
         )
         out = []
         for r in rows:
             q = load_question(r["data"])
-            out.append(q.model_copy(update={"exam_id": r["exam_id"], "batch_id": r["batch_id"]}))
+            out.append(
+                q.model_copy(update={"uid": r["id"], "exam_id": r["exam_id"], "batch_id": r["batch_id"]})
+            )
         return out
 
+    def existing_ids(self, ids: Sequence[str]) -> set[str]:
+        """Dos identificadores informados, os que ainda existem (questões podem ser apagadas)."""
+        if not ids:
+            return set()
+        marks = ",".join("?" * len(ids))
+        return {r["id"] for r in self.db.query(f"SELECT id FROM questions WHERE id IN ({marks})", list(ids))}
+
     def get_question(self, question_id: str) -> QuestionBase:
-        row = self.db.one("SELECT data, exam_id, batch_id FROM questions WHERE id = ?", (question_id,))
+        row = self.db.one("SELECT id, data, exam_id, batch_id FROM questions WHERE id = ?", (question_id,))
         if row is None:
             raise KeyError(question_id)
         q = load_question(row["data"])
-        return q.model_copy(update={"exam_id": row["exam_id"], "batch_id": row["batch_id"]})
+        return q.model_copy(update={"uid": row["id"], "exam_id": row["exam_id"], "batch_id": row["batch_id"]})

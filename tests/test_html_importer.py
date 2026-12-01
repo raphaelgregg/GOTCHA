@@ -69,3 +69,19 @@ def test_page_without_questions_is_refused() -> None:
 def test_stem_html_is_sanitized() -> None:
     q = parse(page(card(1, stem="<b>ok</b><script>alert(1)</script>"))).questions[0]
     assert "<b>ok</b>" in q.stem and "script" not in q.stem
+
+
+def test_images_resolve_with_percent_encoded_names_and_dot_prefixes() -> None:
+    html = page(
+        card(1, stem="x", answer_img="img one.png").replace(
+            "./page_files/img one.png", "./.dir/img%20one.png"
+        )
+    )
+    batch = parse(html, assets={"img one.png": b"IMG"})
+    assert not batch.questions[0].images[0].missing and list(batch.assets.values()) == [b"IMG"]
+
+
+def test_image_lookup_by_full_relative_path_wins_over_basename() -> None:
+    html = page(card(1, stem="x", answer_img="a.png").replace("./page_files/a.png", "./pasta/a.png"))
+    batch = parse(html, assets={"pasta/a.png": b"CERTA", "outra/a.png": b"ERRADA", "a.png": b"BASENAME"})
+    assert list(batch.assets.values()) == [b"CERTA"]

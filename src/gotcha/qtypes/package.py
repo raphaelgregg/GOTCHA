@@ -170,7 +170,27 @@ def _mark_missing(node: Any, missing: set[str], names: dict[str, str]) -> bool:
     return changed
 
 
+def _load(blob: bytes, kind: type, path: str) -> Any:
+    """JSON do pacote com o tipo de topo esperado; qualquer desvio é um PackageError legível."""
+    try:
+        value = json.loads(blob)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise PackageError(f"JSON inválido em {path}: {exc}") from exc
+    if not isinstance(value, kind):
+        raise PackageError(f"Conteúdo inesperado em {path}: esperado {kind.__name__}.")
+    return value
+
+
 def read_package(data: bytes, max_total_bytes: int = MAX_TOTAL) -> PackageContent:
+    try:
+        return _read_package(data, max_total_bytes)
+    except PackageError:
+        raise
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+        raise PackageError(f"Pacote malformado: {type(exc).__name__}: {exc}") from exc
+
+
+def _read_package(data: bytes, max_total_bytes: int) -> PackageContent:
     if not zipfile.is_zipfile(io.BytesIO(data)):
         raise PackageError("Arquivo inválido: não é um pacote .gotcha.")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -184,10 +204,7 @@ def read_package(data: bytes, max_total_bytes: int = MAX_TOTAL) -> PackageConten
             raise PackageError("O pacote contém caminhos inseguros.")
         if "manifest.json" not in names:
             raise PackageError("O pacote não tem manifesto.")
-        try:
-            manifest = json.loads(z.read("manifest.json"))
-        except json.JSONDecodeError as exc:
-            raise PackageError(f"Manifesto inválido: {exc}") from exc
+        manifest = _load(z.read("manifest.json"), dict, "manifest.json")
         if manifest.get("format") != FORMAT or int(manifest.get("format_version", 0)) > FORMAT_VERSION:
             raise PackageError("Formato ou versão de pacote não suportado.")
         listed: dict[str, str] = manifest.get("files", {})
@@ -203,7 +220,11 @@ def read_package(data: bytes, max_total_bytes: int = MAX_TOTAL) -> PackageConten
                 raise PackageError(f"Falha de integridade em {path}.")
             blobs[path] = blob
 
-    index: list[dict[str, Any]] = json.loads(blobs.get("assets/index.json", b"[]"))
+    index: list[dict[str, Any]] = _load(blobs.get("assets/index.json", b"[]"), list, "assets/index.json")
+    if not all(
+        isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("path"), str) for e in index
+    ):
+        raise PackageError("O índice de recursos tem entradas sem identificador ou caminho.")
     assets: dict[str, bytes] = {}
     asset_names: dict[str, str] = {}
     for entry in index:
@@ -211,14 +232,16 @@ def read_package(data: bytes, max_total_bytes: int = MAX_TOTAL) -> PackageConten
         if path in blobs:
             assets[entry["id"]] = blobs[path]
             asset_names[entry["id"]] = (entry.get("names") or [""])[0]
-    exam = json.loads(blobs.get("exam.json", b"{}"))
+    exam = _load(blobs.get("exam.json", b"{}"), dict, "exam.json")
     order = exam.get("order", [])
+    if not isinstance(order, list):
+        raise PackageError("exam.json: a ordem das questões deve ser uma lista.")
     q_paths = sorted(
         (p for p in blobs if p.startswith("questions/")),
         key=lambda p: (order.index(p[10:-5]) if p[10:-5] in order else len(order), p),
     )
-    raw_questions = [json.loads(blobs[p]) for p in q_paths]
-    raw_cases = [json.loads(blobs[p]) for p in sorted(p for p in blobs if p.startswith("cases/"))]
+    raw_questions = [_load(blobs[p], dict, p) for p in q_paths]
+    raw_cases = [_load(blobs[p], dict, p) for p in sorted(p for p in blobs if p.startswith("cases/"))]
 
     referenced: set[str] = set()
     from gotcha.storage.library import collect_assets

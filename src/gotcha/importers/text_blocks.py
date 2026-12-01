@@ -51,6 +51,7 @@ def parse_blocks(lines: list[str], rules: BlockRules) -> tuple[list[Question], l
     drafts: list[_Draft] = []
     current: list[str] | None = None
     chunks: list[tuple[int, list[str]]] = []
+    preamble: list[str] = []
     for raw in lines:
         line = raw.strip()
         m = rules.heading.match(line)
@@ -59,12 +60,19 @@ def parse_blocks(lines: list[str], rules: BlockRules) -> tuple[list[Question], l
             chunks.append((int(m.group("n")), current))
         elif current is not None and line:
             current.append(line)
+        elif line:
+            preamble.append(line)
     for number, chunk in chunks:
         drafts.append(_read_block(number, chunk, rules))
     cases = _share_case_context(drafts)
     questions = [_finalize(d) for d in drafts]
     seen: set[int] = set()
     warnings: list[str] = []
+    if preamble and questions:
+        sample = "; ".join(preamble[:3])[:80]
+        warnings.append(
+            f"{len(preamble)} linha(s) antes da primeira questão foram ignoradas (capa ou índice): {sample}…"
+        )
     for q in questions:
         if q.number in seen:
             warnings.append(f"Número de questão repetido: {q.number}.")

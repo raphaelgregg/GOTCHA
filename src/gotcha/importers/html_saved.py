@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, Tag
 
@@ -17,9 +19,19 @@ _TOPIC = re.compile(r"Topic\s*(\d+)", re.I)
 
 
 def _lookup_asset(src_attr: str, assets: dict[str, bytes]) -> tuple[str, bytes | None]:
-    name = src_attr.replace("\\", "/").rstrip("/").split("/")[-1]
-    data = assets.get(src_attr) or assets.get(src_attr.lstrip("./")) or assets.get(name)
-    return name, data
+    """Resolve o `src` de uma imagem entre os recursos do ZIP.
+
+    Decodifica `%20`, remove consulta e prefixos `./`, e tenta do caminho mais específico até o nome do
+    arquivo, para que `pasta/a.png` vença outro `a.png` de outra pasta.
+    """
+    path = posixpath.normpath(unquote(src_attr.split("#")[0].split("?")[0]).replace("\\", "/"))
+    parts = [p for p in path.split("/") if p not in {"", ".", ".."}]
+    name = parts[-1] if parts else src_attr
+    for i in range(len(parts)):
+        key = "/".join(parts[i:])
+        if key in assets:
+            return name, assets[key]
+    return name, None
 
 
 class HtmlImporter:

@@ -28,7 +28,7 @@ def _cases(svc: Services, case_ids: list[str | None]) -> dict[str, Any]:
 
 def _state(svc: Services, s: SessionRow) -> dict[str, Any]:
     reveal = s.finished_at is not None
-    questions = [svc.library.get_question(qid) for qid in s.question_ids]
+    questions = [svc.library.get_question(qid) for qid in svc.sessions.live_ids(s)]
     return {
         "id": s.id,
         "mode": s.spec.mode,
@@ -47,7 +47,8 @@ def _state(svc: Services, s: SessionRow) -> dict[str, Any]:
 def _result(svc: Services, session_id: str, result: Result) -> dict[str, Any]:
     s = svc.sessions.get(session_id)
     details = []
-    for d in result.details:
+    alive = svc.library.existing_ids([d.question_id for d in result.details])
+    for d in (d for d in result.details if d.question_id in alive):
         q = svc.library.get_question(d.question_id)
         details.append({**public_view(q, True, s.seed), **d.model_dump(mode="json")})
     summary = result.summary

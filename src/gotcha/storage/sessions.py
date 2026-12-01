@@ -61,6 +61,19 @@ class SessionRow:
         return int(self.id, 16) % (2**31)
 
 
+def _summary_from(raw: dict[str, Any]) -> Summary:
+    """Lê resumos salvos por versões anteriores (sem pontos e sem laboratório)."""
+    return Summary(
+        auto_total=raw.get("auto_total", 0), auto_correct=raw.get("auto_correct", 0),
+        auto_points=raw.get("auto_points", raw.get("auto_correct", 0)),
+        self_total=raw.get("self_total", 0), self_correct=raw.get("self_correct", 0),
+        self_points=raw.get("self_points", raw.get("self_correct", 0)),
+        lab_total=raw.get("lab_total", 0), lab_correct=raw.get("lab_correct", 0),
+        lab_points=raw.get("lab_points", raw.get("lab_correct", 0)),
+        unanswered=raw.get("unanswered", 0),
+    )  # fmt: skip
+
+
 class Sessions:
     def __init__(self, db: Database, library: Library, clock: Callable[[], float] = time.time) -> None:
         self.db = db
@@ -100,13 +113,28 @@ class Sessions:
             return None
         data = json.loads(row["result"])
         return Result(
-            summary=Summary(**data["summary"]),
+            summary=_summary_from(data["summary"]),
             details=[Detail.model_validate(d) for d in data["details"]],
             duration_seconds=data["duration_seconds"],
         )
 
+    def live_ids(self, s: SessionRow) -> list[str]:
+        """Questões da prova que ainda existem, na ordem original."""
+        alive = self.library.existing_ids(s.question_ids)
+        return [q for q in s.question_ids if q in alive]
+
+    def prune(self) -> int:
+        """Remove provas cujas questões foram todas apagadas. Devolve quantas foram removidas."""
+        removed = 0
+        for row in self.db.query("SELECT id FROM sessions"):
+            if not self.live_ids(self.get(row["id"])):
+                self.db.execute("DELETE FROM sessions WHERE id = ?", (row["id"],))
+                removed += 1
+        return removed
+
     def list_sessions(self) -> list[dict[str, object]]:
         out: list[dict[str, object]] = []
+        self.prune()
         for row in self.db.query("SELECT id FROM sessions ORDER BY created_at DESC"):
             s = self.get(row["id"])
             result = self.result_of(s.id)
@@ -185,7 +213,7 @@ class Sessions:
             return existing
         grades: list[Grade] = []
         details: list[Detail] = []
-        for qid in s.question_ids:
+        for qid in self.live_ids(s):
             response = s.responses.get(qid, {})
             grade = grade_question(self.library.get_question(qid), response)
             grades.append(grade)

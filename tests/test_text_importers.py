@@ -322,3 +322,24 @@ def test_answer_lines_inside_community_discussion_are_ignored() -> None:
         ["Question #3", "Mais?", "A) p", "B) q", "Explanation", "Correct Answer:", "B"],
     ]
     assert pdf_with(pages).questions[0].answer == ["B"]
+
+
+def test_text_before_the_first_question_is_reported_not_dropped_silently() -> None:
+    text = "Simulado de exemplo\nEdicao 2026\n\n" + TXT
+    batch = parse_txt(text)
+    assert any("antes da primeira questão" in w and "2 linha" in w for w in batch.warnings)
+    assert [q.number for q in batch.questions][:2] == [1, 2]
+
+
+def test_pdf_cover_and_index_lines_are_reported() -> None:
+    cover = ["Curso XX", "Indice", "1", "2", *HEADLESS]
+    batch = PdfImporter().parse(Source(filename="a.pdf", data=make_pdf([cover, CHOICE_PAGE, CHOICE_PAGE])))
+    assert any("antes da primeira questão" in w for w in batch.warnings)
+
+
+HEADLESS = ["Question #1", "Qual?", "A) um", "B) dois", "Explanation", "Correct Answer:", "A"]
+CHOICE_PAGE = ["Question #2", "Qual?", "A) x", "B) y", "Explanation", "Correct Answer:", "B"]
+
+
+def test_a_clean_file_has_no_preamble_warning() -> None:
+    assert not any("antes da primeira questão" in w for w in parse_txt().warnings)
