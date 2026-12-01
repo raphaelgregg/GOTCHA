@@ -53,7 +53,8 @@ uv run pytest
 
 - Arquivos enviados são não confiáveis: processar em subprocesso com limites de tempo e memória, sem acesso à rede.
 - Nunca commitar segredos. Usar `.env` (ignorado) e manter `.env.example` atualizado.
-- Escutar só em `127.0.0.1`; validar `Host` e `Origin` e usar token anti-CSRF, para que sites abertos no navegador não acessem a API local.
+- Escutar só em `127.0.0.1` (sem opção de mudar); validar `Host` e `Origin` e exigir o cabeçalho `X-GOTCHA` em toda requisição que altera estado. Sem CORS habilitado, um site aberto no navegador não consegue enviar esse cabeçalho. Não há token por sessão.
+- Análise de imagens, leitura de pacotes `.gotcha` e importadores rodam no subprocesso (`gotcha.sandbox`); o processo principal só confia em resultados cujo hash confere.
 - Sanitizar todo HTML de enunciados importados antes de renderizar. SVG só passa pela lista de elementos permitidos (lxml) e é exibido só por `<img>`; o original nunca é exibido.
 - Telas e laboratórios são **dados** interpretados por um motor de lista fechada (sintaxe JSON Logic). Nunca usar `eval`, executar HTML/JS importado ou aceitar URL externa como recurso.
 - Estilos dentro de SVG com `viewBox` normalizado: nada de `outline` em px (vira anel gigante).

@@ -209,6 +209,15 @@ Desenho e estado em [`docs/ARQUITETURA-MULTIMIDIA.md`](docs/ARQUITETURA-MULTIMID
 - [ ] Alvos do Drag and Drop posicionados sobre uma imagem (interface e editor)
 - [ ] Adaptador QTI 3.0 (Release 2)
 
+### Lacunas conhecidas (encontradas na revisão)
+
+- [ ] Gráficos vetoriais do PDF (tabelas e diagramas desenhados) não são capturados; só imagens embutidas
+- [ ] Feedback configurável do Build List e `min_items` do Drag and Drop não entram na correção
+- [ ] Componente `image` do Active Screen sem seletor de imagem no editor
+- [ ] Auditoria de acessibilidade (teclado e leitor de tela) dos renderizadores e editores
+- [ ] Adaptadores de HTML por site (hoje só a estrutura do ExamTopics)
+- [ ] Teste automatizado ponta a ponta no repositório (hoje só roteiros locais com Playwright)
+
 ### Fase 2 — Release 2
 
 - [ ] Plugin VCE direto (se aprovado no spike)
