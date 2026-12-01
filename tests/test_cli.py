@@ -3,13 +3,14 @@
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from gotcha import cli
 
 
 def test_server_binds_only_to_localhost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, object] = {}
-    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: seen.update(kw))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
     monkeypatch.setattr("sys.argv", ["gotcha", "--no-browser", "--data-dir", str(tmp_path), "--port", "9999"])
     cli.main()
     assert seen["host"] == "127.0.0.1" and seen["port"] == 9999
